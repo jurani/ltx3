@@ -1,0 +1,57 @@
+name: 自动同步资源库
+
+on:
+  schedule:
+    # 每天 5 次：UTC 00:00 / 05:00 / 10:00 / 15:00 / 20:00
+    # 即北京时间 08:00 / 13:00 / 18:00 / 23:00 / 次日 04:00。
+    # 相邻间隔为 5 小时（跨零点的 20:00→次日 00:00 为 4 小时）。
+    # 注意：GitHub 在高峰期可能延迟数分钟到数十分钟触发，属正常现象。
+    - cron: '0 */5 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: jasna-ltx-auto-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    name: 同步上游最新资源数据
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: 检出仓库
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: 安装 Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: 运行同步引擎单元测试
+        run: node scripts/sync.test.js
+
+      - name: 拉取源头最新数据并合并到 data/movies.json
+        id: sync
+        run: node scripts/sync.js
+        env:
+          LTX_SOURCE: https://ltxlib.dpdns.org
+
+      - name: 提交并推送更新（Cloudflare Pages 会随提交自动重新部署）
+        if: steps.sync.outputs.changed == 'true'
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/movies.json
+          if git diff --cached --quiet; then
+            echo "没有需要提交的改动。"
+            exit 0
+          fi
+          git commit -m "chore(sync): 自动更新资源库（新增 +${{ steps.sync.outputs.added }} / 更新 ~${{ steps.sync.outputs.updated }} / 共 ${{ steps.sync.outputs.total }} 部）"
+          git pull --rebase --autostash origin "${GITHUB_REF_NAME}"
+          git push origin "HEAD:${GITHUB_REF_NAME}"
